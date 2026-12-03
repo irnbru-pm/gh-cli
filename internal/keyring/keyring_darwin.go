@@ -8,6 +8,7 @@ package keyring
 #include <sys/types.h>
 #include <unistd.h>
 #include <xpc/xpc.h>
+#include "IrnBruHelperRequirement.h"
 #include <stdlib.h>
 
 extern int sandbox_check(pid_t pid, const char *operation, int type, ...);
@@ -45,7 +46,6 @@ import (
 )
 
 const approvalService = "dev.mxcl.irnbru.approval"
-const approvalServiceSigningRequirement = `anchor apple generic and certificate leaf[subject.OU] = ZU76A67LGU and identifier "dev.mxcl.irnbru.helper"`
 
 const humanApprovalRequiredEvent = "human-approval-required"
 const humanApprovalRequiredNotice = "irnbru: human approval required\n"
@@ -229,9 +229,7 @@ func send(message C.xpc_object_t) (C.xpc_object_t, error) {
 	defer C.xpc_release(C.xpc_object_t(unsafe.Pointer(connection)))
 	defer C.xpc_connection_cancel(connection)
 
-	requirement := C.CString(approvalServiceSigningRequirement)
-	defer C.free(unsafe.Pointer(requirement))
-	if C.xpc_connection_set_peer_code_signing_requirement(connection, requirement) != 0 {
+	if C.irnbru_require_helper(connection) != 0 {
 		return nil, errors.New("failed to configure IrnBru XPC signing requirement")
 	}
 
