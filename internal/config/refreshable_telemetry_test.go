@@ -15,6 +15,7 @@ import (
 	"github.com/cli/cli/v2/internal/gh"
 	"github.com/cli/cli/v2/internal/gh/ghtelemetry"
 	ghmock "github.com/cli/cli/v2/internal/gh/mock"
+	"github.com/cli/cli/v2/internal/keyring"
 	"github.com/stretchr/testify/require"
 )
 
@@ -52,14 +53,25 @@ func TestRefreshTelemetry(t *testing.T) {
 	host := "github.com"
 	user := "test-user"
 	future := time.Now().Add(8 * time.Hour)
+	blockConfigWrite := func(t *testing.T) {
+		configFile := filepath.Join(os.Getenv("GH_CONFIG_DIR"), "config.yml")
+		require.NoError(t, os.Remove(configFile))
+		require.NoError(t, os.Mkdir(configFile, 0o700))
+	}
 
 	tests := []struct {
-		name        string
-		lockErr     error
-		whileLock   func(t *testing.T)
+		name      string
+		lockErr   error
+		whileLock func(t *testing.T)
+		// setup runs after the expiring credential is stored.
+		setup       func(t *testing.T)
 		refresher   func(t *testing.T) gh.TokenRefresher
 		wantOutcome string
 		wantLock    string
+		wantStorage string
+		// wantStorageError defaults to "none".
+		wantStorageError string
+		wantWarning      string
 	}{
 		{
 			name: "renewed by a peer while waiting for the lock",
@@ -69,12 +81,14 @@ func TestRefreshTelemetry(t *testing.T) {
 			refresher:   func(*testing.T) gh.TokenRefresher { return renewingRefresher() },
 			wantOutcome: "already_fresh",
 			wantLock:    "held",
+			wantStorage: "keyring",
 		},
 		{
 			name:        "refreshed",
 			refresher:   func(*testing.T) gh.TokenRefresher { return renewingRefresher() },
 			wantOutcome: "done",
 			wantLock:    "held",
+			wantStorage: "keyring",
 		},
 		{
 			name:        "refreshed without the lock after a timeout",
@@ -82,6 +96,7 @@ func TestRefreshTelemetry(t *testing.T) {
 			refresher:   func(*testing.T) gh.TokenRefresher { return renewingRefresher() },
 			wantOutcome: "done",
 			wantLock:    "timeout",
+			wantStorage: "keyring",
 		},
 		{
 			name: "rejected and adopted the peer's credential",
@@ -92,24 +107,99 @@ func TestRefreshTelemetry(t *testing.T) {
 			},
 			wantOutcome: "rejected_adopted",
 			wantLock:    "held",
+			wantStorage: "keyring",
 		},
 		{
 			name:        "rejected and removed",
 			refresher:   func(*testing.T) gh.TokenRefresher { return rejectingRefresher(nil) },
 			wantOutcome: "rejected_removed",
 			wantLock:    "held",
+			wantStorage: "keyring",
+			wantWarning: "The refresh token of account test-user on github.com was rejected, so gh removed the stored credential",
 		},
 		{
 			name: "rejected but removal failed",
 			refresher: func(t *testing.T) gh.TokenRefresher {
 				return rejectingRefresher(func() {
-					configFile := filepath.Join(os.Getenv("GH_CONFIG_DIR"), "config.yml")
-					require.NoError(t, os.Remove(configFile))
-					require.NoError(t, os.Mkdir(configFile, 0o700))
+					blockConfigWrite(t)
 				})
 			},
-			wantOutcome: "rejected_remove_failed",
+			wantOutcome:      "rejected_remove_failed",
+			wantLock:         "held",
+			wantStorage:      "keyring",
+			wantStorageError: "error",
+			wantWarning:      "gh could not remove the stored credential",
+		},
+		{
+			name: "rejected but the keyring delete failed",
+			setup: func(t *testing.T) {
+				stubKeyringDelete(t, errors.New("denied"))
+			},
+			refresher:        func(*testing.T) gh.TokenRefresher { return rejectingRefresher(nil) },
+			wantOutcome:      "rejected_remove_failed",
+			wantLock:         "held",
+			wantStorage:      "keyring",
+			wantStorageError: "error",
+			wantWarning:      "gh could not remove the stored credential: denied",
+		},
+		{
+			name: "rejected and already removed from the keyring",
+			setup: func(t *testing.T) {
+				stubKeyringDelete(t, keyring.ErrNotFound)
+			},
+			refresher:   func(*testing.T) gh.TokenRefresher { return rejectingRefresher(nil) },
+			wantOutcome: "rejected_removed",
 			wantLock:    "held",
+			wantStorage: "keyring",
+			wantWarning: "The refresh token of account test-user on github.com was rejected, so gh removed the stored credential",
+		},
+		{
+			name: "rejected but the keyring silently kept the credential",
+			setup: func(t *testing.T) {
+				stubKeyringDelete(t, nil)
+			},
+			refresher:        func(*testing.T) gh.TokenRefresher { return rejectingRefresher(nil) },
+			wantOutcome:      "rejected_remove_failed",
+			wantLock:         "held",
+			wantStorage:      "keyring",
+			wantStorageError: "error",
+			wantWarning:      "the credential remained in the keyring",
+		},
+		{
+			name: "rejected but the removal could not be confirmed",
+			setup: func(t *testing.T) {
+				stubKeyringDeleteThenReadError(t, errors.New("locked"))
+			},
+			refresher:        func(*testing.T) gh.TokenRefresher { return rejectingRefresher(nil) },
+			wantOutcome:      "rejected_remove_failed",
+			wantLock:         "held",
+			wantStorage:      "keyring",
+			wantStorageError: "error",
+			wantWarning:      "could not confirm the credential was removed from the keyring: locked",
+		},
+		{
+			name: "rejected but confirming the removal timed out",
+			setup: func(t *testing.T) {
+				stubKeyringDeleteThenReadError(t, &keyring.TimeoutError{})
+			},
+			refresher:        func(*testing.T) gh.TokenRefresher { return rejectingRefresher(nil) },
+			wantOutcome:      "rejected_remove_failed",
+			wantLock:         "held",
+			wantStorage:      "keyring",
+			wantStorageError: "timeout",
+			wantWarning:      "could not confirm the credential was removed from the keyring",
+		},
+		{
+			name: "rejected but the keyring delete timed out",
+			setup: func(t *testing.T) {
+				stubKeyringDelete(t, &keyring.TimeoutError{})
+			},
+			refresher:        func(*testing.T) gh.TokenRefresher { return rejectingRefresher(nil) },
+			wantOutcome:      "rejected_remove_failed",
+			wantLock:         "held",
+			wantStorage:      "keyring",
+			wantStorageError: "timeout",
+			wantWarning:      "gh could not remove the stored credential",
 		},
 		{
 			name:        "rejected and kept without the lock",
@@ -117,6 +207,24 @@ func TestRefreshTelemetry(t *testing.T) {
 			refresher:   func(*testing.T) gh.TokenRefresher { return rejectingRefresher(nil) },
 			wantOutcome: "rejected_kept",
 			wantLock:    "unavailable",
+			wantStorage: "keyring",
+			wantWarning: "The refresh token of account test-user on github.com was rejected, so gh could not authenticate",
+		},
+		{
+			name: "persist failed",
+			refresher: func(t *testing.T) gh.TokenRefresher {
+				return &ghmock.TokenRefresherMock{
+					RefreshFunc: func(string, string) (gh.RefreshableCredential, error) {
+						blockConfigWrite(t)
+						return renewingRefresher().Refresh("old-refresh", host)
+					},
+				}
+			},
+			wantOutcome:      "persist_failed",
+			wantLock:         "held",
+			wantStorage:      "keyring",
+			wantStorageError: "error",
+			wantWarning:      "Refreshed the token of account test-user on github.com but could not store it",
 		},
 		{
 			name: "exchange failed",
@@ -129,6 +237,44 @@ func TestRefreshTelemetry(t *testing.T) {
 			},
 			wantOutcome: "exchange_failed",
 			wantLock:    "held",
+			wantStorage: "keyring",
+			wantWarning: "Could not refresh the token of account test-user on github.com: token endpoint unreachable",
+		},
+		{
+			name: "server returned an invalid credential",
+			refresher: func(*testing.T) gh.TokenRefresher {
+				return &ghmock.TokenRefresherMock{
+					RefreshFunc: func(string, string) (gh.RefreshableCredential, error) {
+						return gh.RefreshableCredential{RefreshToken: "new-refresh"}, nil
+					},
+				}
+			},
+			wantOutcome: "invalid_response",
+			wantLock:    "held",
+			wantStorage: "keyring",
+			wantWarning: "Could not refresh the token of account test-user on github.com: " +
+				"the server returned an invalid credential: access token is empty",
+		},
+		{
+			name: "reading the credential under the lock failed",
+			whileLock: func(t *testing.T) {
+				require.NoError(t, keyring.Set(refreshableServiceName(host), user, "not json"))
+			},
+			refresher:   func(*testing.T) gh.TokenRefresher { return renewingRefresher() },
+			wantOutcome: "read_failed",
+			wantLock:    "held",
+			wantStorage: "unknown",
+			wantWarning: "Could not read the stored token of account test-user on github.com to refresh it: invalid refreshable keyring credentials",
+		},
+		{
+			name: "credential removed while waiting for the lock",
+			whileLock: func(*testing.T) {
+				keyring.MockInit()
+			},
+			refresher:   func(*testing.T) gh.TokenRefresher { return renewingRefresher() },
+			wantOutcome: "read_failed",
+			wantLock:    "held",
+			wantStorage: "unknown",
 		},
 		{
 			name:        "skipped because the lock file is inaccessible",
@@ -136,12 +282,17 @@ func TestRefreshTelemetry(t *testing.T) {
 			refresher:   func(*testing.T) gh.TokenRefresher { return renewingRefresher() },
 			wantOutcome: "skipped",
 			wantLock:    "inaccessible",
+			wantStorage: "keyring",
+			wantWarning: "Skipped refreshing the token",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			authCfg := newTestAuthConfig(t)
 			loginRefreshableWithExpiry(t, authCfg, host, user, "old-access", "old-refresh", time.Now().Add(-time.Hour), true)
+			if tt.setup != nil {
+				tt.setup(t)
+			}
 			authCfg.acquireRefreshLock = func(ctx context.Context, path string) (func(), error) {
 				if tt.whileLock != nil {
 					tt.whileLock(t)
@@ -160,8 +311,40 @@ func TestRefreshTelemetry(t *testing.T) {
 			require.Equal(t, "auth_token_refresh", event.Type)
 			require.Equal(t, tt.wantOutcome, event.Dimensions["refresh_outcome"])
 			require.Equal(t, tt.wantLock, event.Dimensions["refresh_lock"])
-			require.Equal(t, "keyring", event.Dimensions["storage_type"])
+			require.Equal(t, tt.wantStorage, event.Dimensions["storage_type"])
+			wantStorageError := tt.wantStorageError
+			if wantStorageError == "" {
+				wantStorageError = "none"
+			}
+			require.Equal(t, wantStorageError, event.Dimensions["storage_error"])
+
+			if tt.wantWarning == "" {
+				require.Empty(t, authCfg.Warnings())
+			} else {
+				require.Len(t, authCfg.Warnings(), 1)
+				require.Contains(t, authCfg.Warnings()[0], tt.wantWarning)
+			}
 		})
+	}
+}
+
+// stubKeyringDelete makes keyring deletes return err without deleting anything.
+func stubKeyringDelete(t *testing.T, err error) {
+	t.Helper()
+	original := keyringDelete
+	t.Cleanup(func() { keyringDelete = original })
+	keyringDelete = func(string, string) error { return err }
+}
+
+// stubKeyringDeleteThenReadError makes keyring deletes report success and every later keyring operation fail with err,
+// so the read that verifies the removal fails.
+func stubKeyringDeleteThenReadError(t *testing.T, err error) {
+	t.Helper()
+	original := keyringDelete
+	t.Cleanup(func() { keyringDelete = original })
+	keyringDelete = func(string, string) error {
+		keyring.MockInitWithError(err)
+		return nil
 	}
 }
 
@@ -228,6 +411,9 @@ func TestRefreshTelemetryRecordsUnfinishedAttempts(t *testing.T) {
 		require.Error(t, err)
 		require.Len(t, spy.events, 1)
 		require.Equal(t, "reload_failed", spy.events[0].Dimensions["refresh_outcome"])
+		require.Len(t, authCfg.Warnings(), 1)
+		require.Contains(t, authCfg.Warnings()[0],
+			"Could not refresh the token of account test-user on github.com: could not reload configuration: reload failed")
 	})
 
 	t.Run("when the refresh panics", func(t *testing.T) {
