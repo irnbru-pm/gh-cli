@@ -3,6 +3,7 @@ package keyring
 
 import (
 	"errors"
+	"runtime"
 	"time"
 
 	"github.com/zalando/go-keyring"
@@ -12,6 +13,12 @@ var ErrNotFound = errors.New("secret not found in keyring")
 var mockProvider bool
 
 const keyringTimeout = 5 * time.Minute
+
+// SupportsWriteProbe reports whether a scratch write can check keyring access.
+// On macOS the IrnBru broker treats every write as a credential save.
+func SupportsWriteProbe() bool {
+	return mockProvider || runtime.GOOS != "darwin"
+}
 
 type TimeoutError struct {
 	message string

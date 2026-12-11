@@ -43,6 +43,10 @@ var keyringDelete = keyring.Delete
 // cannot express.
 var keyringSet = keyring.Set
 
+// keyringSupportsWriteProbe lets tests use the mock keyring with the broker's
+// preflight behavior.
+var keyringSupportsWriteProbe = keyring.SupportsWriteProbe
+
 // writeCheckKeyringService and writeCheckKeyringUser name the keyring entry checkCredentialStorageWritable writes.
 // The service is not of the "gh:<hostname>" form, so it cannot collide with a stored credential.
 const (
@@ -449,7 +453,8 @@ func (c *AuthConfig) refreshCredentialForUser(hostname, username string, credent
 		// a write, such as a keyring a sandbox denies access to, would most likely refuse the renewed credential too, so
 		// keep presenting the current access token instead, for the same reasons as the inaccessible lock above.
 		preflightStarted := time.Now()
-		err = checkCredentialStorageWritable(secure)
+		probeKeyring := secure && keyringSupportsWriteProbe()
+		err = checkCredentialStorageWritable(probeKeyring)
 		attempt.preflight = time.Since(preflightStarted)
 		c.appendRefreshLog(refreshLogEntry{
 			Event:    refreshLogEventPreflight,
@@ -462,8 +467,10 @@ func (c *AuthConfig) refreshCredentialForUser(hostname, username string, credent
 			result = current
 			status = gh.RefreshStatusSkipped
 			storageKind := "plaintext"
-			if secure {
+			if probeKeyring {
 				storageKind = "keyring"
+			} else if secure {
+				storageKind = "configuration"
 			}
 			c.addWarning(fmt.Sprintf(
 				"Skipped refreshing the token of account %s on %s because gh could not store credentials (%s): %v. "+
@@ -704,12 +711,11 @@ func (c *AuthConfig) removeCredentialForUser(hostname, username string, secure b
 
 // checkCredentialStorageWritable reports whether gh can write to the storage that holds the user's credential, so a
 // renewed credential could be stored. It never writes the credential itself, so it can neither alter the stored
-// credential nor race another process storing one. secure tells whether the credential lives in the keyring;
-// otherwise it lives in hosts.yml. The check is best effort: it catches storage that refuses writes outright, such as
-// a read-only file system or a keyring a sandbox denies access to, but a passing check does not guarantee the renewed
-// credential can be stored.
-func checkCredentialStorageWritable(secure bool) error {
-	if secure {
+// credential nor race another process storing one. IrnBru reviews only the actual rotated credential save, so its
+// preflight checks the local configuration. The check catches unavailable storage, such as a read-only file system
+// or a keyring a sandbox denies access to. The rotated credential still needs to be saved successfully.
+func checkCredentialStorageWritable(probeKeyring bool) error {
+	if probeKeyring {
 		// A single entry, shared by all hosts and accounts, is overwritten on every check and deliberately left in
 		// place. Its value is a timestamp so every write changes it. It is never read back, since a concurrent check
 		// may have overwritten it.

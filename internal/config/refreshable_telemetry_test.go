@@ -227,8 +227,7 @@ func TestRefreshTelemetry(t *testing.T) {
 			wantWarning:      "Refreshed the token of account test-user on github.com but could not store it",
 		},
 		{
-			name:   "storage unwritable",
-			secure: true,
+			name: "storage unwritable",
 			setup: func(t *testing.T) {
 				stubKeyringSet(t, &keyring.TimeoutError{})
 			},

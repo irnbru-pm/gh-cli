@@ -1271,9 +1271,13 @@ func TestActiveTokenWithRefresh(t *testing.T) {
 				},
 			},
 			{
-				name:        "plaintext",
-				storageKind: "plaintext",
+				name:        "brokered configuration",
+				secure:      true,
+				storageKind: "configuration",
 				breakStorage: func(t *testing.T) {
+					original := keyringSupportsWriteProbe
+					t.Cleanup(func() { keyringSupportsWriteProbe = original })
+					keyringSupportsWriteProbe = func() bool { return false }
 					require.NoError(t, os.Chmod(filepath.Join(os.Getenv("GH_CONFIG_DIR"), "hosts.yml"), 0400))
 				},
 			},
@@ -1300,6 +1304,28 @@ func TestActiveTokenWithRefresh(t *testing.T) {
 					fmt.Sprintf("Skipped refreshing the token of account %s on %s because gh could not store credentials (%s): ", user, host, tt.storageKind))
 			})
 		}
+	})
+
+	t.Run("brokered refresh saves only the rotated credential", func(t *testing.T) {
+		authCfg := newTestAuthConfig(t)
+		authCfg.SetTokenRefresher(renewingRefresher())
+		loginRefreshableWithExpiry(t, authCfg, host, user, "old-access", "old-refresh", time.Now().Add(-time.Hour), true)
+
+		originalProbe, originalSet := keyringSupportsWriteProbe, keyringSet
+		t.Cleanup(func() { keyringSupportsWriteProbe, keyringSet = originalProbe, originalSet })
+		keyringSupportsWriteProbe = func() bool { return false }
+		var writtenServices []string
+		keyringSet = func(service, user, secret string) error {
+			writtenServices = append(writtenServices, service)
+			return originalSet(service, user, secret)
+		}
+
+		credential, status, err := authCfg.ActiveTokenWithRefresh(host)
+
+		require.NoError(t, err)
+		require.Equal(t, gh.RefreshStatusDone, status)
+		require.NotEqual(t, "old-refresh", credential.RefreshToken)
+		require.Equal(t, []string{refreshableServiceName(host)}, writtenServices)
 	})
 
 	t.Run("still refreshes when the lock is unavailable for other reasons", func(t *testing.T) {
