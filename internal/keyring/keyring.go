@@ -1,4 +1,4 @@
-// Package keyring is a simple wrapper that adds timeouts to the zalando/go-keyring package.
+// Package keyring routes credentials through IrnBru on macOS and the native keyring elsewhere.
 package keyring
 
 import (
@@ -12,6 +12,8 @@ import (
 var ErrNotFound = errors.New("secret not found in keyring")
 var mockProvider bool
 
+// Only the upstream keyring needs a watchdog. The IrnBru XPC call waits for
+// a human decision and reports a disconnected helper itself.
 const keyringTimeout = 5 * time.Minute
 
 // SupportsWriteProbe reports whether a scratch write can check keyring access.
@@ -30,6 +32,10 @@ func (e *TimeoutError) Error() string {
 
 // Set secret in keyring for user.
 func Set(service, user, secret string) error {
+	if runtime.GOOS == "darwin" && !mockProvider {
+		return set(service, user, secret)
+	}
+
 	ch := make(chan error, 1)
 	go func() {
 		defer close(ch)
@@ -49,6 +55,10 @@ func Set(service, user, secret string) error {
 
 // Get secret from keyring given service and user name.
 func Get(service, user string) (string, error) {
+	if runtime.GOOS == "darwin" && !mockProvider {
+		return get(service, user)
+	}
+
 	ch := make(chan struct {
 		val string
 		err error
@@ -80,6 +90,10 @@ func Get(service, user string) (string, error) {
 
 // Delete secret from keyring. It returns ErrNotFound when there is no such secret.
 func Delete(service, user string) error {
+	if runtime.GOOS == "darwin" && !mockProvider {
+		return deleteSecret(service, user)
+	}
+
 	ch := make(chan error, 1)
 	go func() {
 		defer close(ch)

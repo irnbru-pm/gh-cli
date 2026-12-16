@@ -15,6 +15,7 @@ code = source.read_text()
 start = code.index('\tservice := C.CString(approvalService)', code.index('func send('))
 end = code.index('\nfunc replyError(', start)
 code = code[:start].replace('\t"syscall"\n', '').replace("syscall.Getwd()", "vaultTestGetwd()") + r'''
+    vaultTestWait()
     cwdKey := C.CString("cwd")
     defer C.free(unsafe.Pointer(cwdKey))
     requestCWD := C.xpc_dictionary_get_string(message, cwdKey)
@@ -43,6 +44,28 @@ code = code[:start].replace('\t"syscall"\n', '').replace("syscall.Getwd()", "vau
 extra_tests = r'''
 var vaultTestGetwd = syscall.Getwd
 var vaultTestReplyError *string
+var vaultTestWait = func() {}
+
+func TestVaultRequestWaitsForDecision(t *testing.T) {
+    defer func() { vaultTestWait = func() {}; vaultTestReplyError = nil }()
+    synctest.Test(t, func(t *testing.T) {
+        vaultTestWait = func() { time.Sleep(6 * time.Minute) }
+        denial := "fixture approval denied"
+        vaultTestReplyError = &denial
+        for _, operation := range []struct {
+            name string
+            run func() error
+        }{
+            {"read", func() error { _, err := Get("gh:github.com", "mona"); return err }},
+            {"save", func() error { return Set("gh:github.com", "mona", "fixture") }},
+            {"delete", func() error { return Delete("gh:github.com", "mona") }},
+        } {
+            if err := operation.run(); err == nil || err.Error() != denial {
+                t.Errorf("%s: expected deferred denial, got %v", operation.name, err)
+            }
+        }
+    })
+}
 
 func TestVaultRequestErrorNotice(t *testing.T) {
     for _, operation := range []struct {
@@ -152,7 +175,7 @@ func TestVaultRequestMissingWorkingDirectory(t *testing.T) {
 with tempfile.TemporaryDirectory(prefix="gh-vault-test-") as directory:
     tmp = Path(directory)
     (tmp / "keyring.go").write_text(code)
-    (tmp / "keyring_test.go").write_text(tests.read_text().replace('"testing"', '"testing"\n"os"\n"strings"\n"path/filepath"\n"syscall"') + extra_tests)
+    (tmp / "keyring_test.go").write_text(tests.read_text().replace('"testing"', '"testing"\n"testing/synctest"\n"time"\n"os"\n"strings"\n"path/filepath"\n"syscall"') + extra_tests)
     (tmp / "overlay.json").write_text(json.dumps({"Replace": {
         str(source): str(tmp / "keyring.go"),
         str(tests): str(tmp / "keyring_test.go"),
