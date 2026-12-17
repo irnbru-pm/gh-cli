@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -289,6 +290,9 @@ type AuthConfig struct {
 	// telemetryCommand is the command path reported with token refresh attempts. It is stored atomically because a
 	// background goroutine, such as the update check, may refresh a token while the command is still being resolved.
 	telemetryCommand atomic.Pointer[string]
+	// errOut receives messages the user must see while a command is still running, such as a notice that an interrupt
+	// is ignored during a token refresh. It is nil until SetErrOut is called, in which case they are dropped.
+	errOut io.Writer
 }
 
 // Warnings returns the deduplicated warnings recorded so far in this process, such as a skipped token refresh, in the
@@ -318,6 +322,13 @@ func (c *AuthConfig) SetTokenRefresher(refresher gh.TokenRefresher) {
 // single shared AuthConfig, a recorder set once remains available to every later caller.
 func (c *AuthConfig) SetTelemetryRecorder(recorder ghtelemetry.InvocationRecorder) {
 	c.telemetry = recorder
+}
+
+// SetErrOut supplies the writer for messages the user must see while a command is still running, such as a notice
+// that interrupts are ignored during a token refresh. Because Authentication returns a single shared
+// AuthConfig, a writer set once remains available to every later caller.
+func (c *AuthConfig) SetErrOut(w io.Writer) {
+	c.errOut = w
 }
 
 // SetTelemetryCommand sets the command reported with token refresh attempts, such as "gh auth token". Callers must
@@ -880,8 +891,8 @@ editor:
 prompt: enabled
 # Preference for editor-based interactive prompting. This is a global config that cannot be overridden by hostname. Supported values: enabled, disabled
 prefer_editor_prompt: disabled
-# Whether to prefer expiring credentials that gh refreshes automatically when logging in, without passing --expiring. Supported values: enabled, disabled
-expiring_credentials: disabled
+# Whether to prefer expiring credentials that gh refreshes automatically when logging in. Supported values: enabled, disabled
+expiring_credentials: enabled
 # A pager program to send command output to, e.g. "less". If blank, will refer to environment. Set the value to "cat" to disable the pager.
 pager:
 # Aliases allow you to create nicknames for gh commands
@@ -974,7 +985,7 @@ var Options = []ConfigOption{
 	{
 		Key:           expiringCredentialsKey,
 		Description:   "toggle preference for expiring credentials that gh refreshes automatically when logging in",
-		DefaultValue:  "disabled",
+		DefaultValue:  "enabled",
 		AllowedValues: []string{"enabled", "disabled"},
 		CurrentValue: func(c gh.Config, hostname string) string {
 			return c.ExpiringCredentials(hostname).Value
