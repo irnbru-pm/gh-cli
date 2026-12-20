@@ -48,7 +48,7 @@ import (
 const approvalService = "dev.mxcl.irnbru.approval"
 
 const humanApprovalRequiredEvent = "human-approval-required"
-const humanApprovalRequiredNotice = "irnbru: human approval required\n"
+const humanApprovalRequiredNotice = "irnbru: human approval requested, waiting for response…\n"
 
 func approvalEventNotice(event string) string {
 	if event == humanApprovalRequiredEvent {

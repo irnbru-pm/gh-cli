@@ -20,7 +20,7 @@ func TestTokenRequestDetail(t *testing.T) {
 }
 
 func TestApprovalEventNotice(t *testing.T) {
-	require.Equal(t, "irnbru: human approval required\n", approvalEventNotice("human-approval-required"))
+	require.Equal(t, "irnbru: human approval requested, waiting for response…\n", approvalEventNotice("human-approval-required"))
 	require.Empty(t, approvalEventNotice("other-event"))
 }
 
