@@ -46,6 +46,9 @@ func format(version, buildDate string, debugBuild bool) string {
 }
 
 func changelogURL(version string) string {
+	if strings.Contains(version, "+bru.") {
+		return "https://github.com/irnbru-pm/gh-cli/releases/tag/v" + strings.TrimPrefix(version, "v")
+	}
 	path := "https://github.com/cli/cli"
 	r := regexp.MustCompile(`^v?\d+\.\d+\.\d+(-[\w.]+)?$`)
 	if !r.MatchString(version) {

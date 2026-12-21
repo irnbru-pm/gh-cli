@@ -54,3 +54,10 @@ func TestChangelogURL(t *testing.T) {
 		t.Errorf("expected %s to create url %s but got %s", tag, url, result)
 	}
 }
+
+func TestIsotopeReleaseURL(t *testing.T) {
+	const want = "https://github.com/irnbru-pm/gh-cli/releases/tag/v2.108.0+bru.2"
+	if got := changelogURL("2.108.0+bru.2"); got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+}
